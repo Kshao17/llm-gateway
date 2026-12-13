@@ -40,6 +40,7 @@ class RoutingDecision:
     score: float
     signals: dict = field(default_factory=dict)
     forced: bool = False
+    budget_downgraded: bool = False
 
 
 def _text_of(message: dict) -> str:
@@ -94,17 +95,45 @@ class ComplexityRouter:
         self.low_tier = low_tier
         self.high_tier = high_tier
         self.weights = {**DEFAULT_WEIGHTS, **(weights or {})}
-        self.stats = {low_tier: 0, high_tier: 0, "forced": 0, "cross_tier_fallbacks": 0}
+        self.stats = {
+            low_tier: 0, high_tier: 0, "forced": 0, "cross_tier_fallbacks": 0, "budget_downgrades": 0,
+        }
 
-    def route(self, body: dict, forced_tier: str | None = None) -> RoutingDecision:
+    def route(
+        self,
+        body: dict,
+        forced_tier: str | None = None,
+        threshold: float | None = None,
+        blocked_tiers: set[str] | None = None,
+    ) -> RoutingDecision:
+        """Pick a tier. `threshold` and `blocked_tiers` come from the budget
+        policy: a higher threshold sends fewer requests to the strong tier,
+        and a blocked tier is never chosen."""
         score, signals = score_request(body, self.weights)
-        if forced_tier in (self.low_tier, self.high_tier):
+        # The budget can only make routing stricter, never looser than the
+        # (possibly auto-tuned) base threshold.
+        effective = max(self.threshold, threshold) if threshold is not None else self.threshold
+        blocked = blocked_tiers or set()
+
+        forced = forced_tier in (self.low_tier, self.high_tier)
+        if forced:
             self.stats["forced"] += 1
-            self.stats[forced_tier] += 1
-            return RoutingDecision(forced_tier, score, signals, forced=True)
-        tier = self.high_tier if score >= self.threshold else self.low_tier
+            tier = forced_tier
+        else:
+            tier = self.high_tier if score >= effective else self.low_tier
+
+        downgraded = False
+        normal_tier = self.high_tier if score >= self.threshold else self.low_tier
+        if tier in blocked:
+            tier, downgraded = self.low_tier, True
+        elif not forced and tier != normal_tier:
+            # The raised threshold alone moved this request to the cheap tier.
+            downgraded = True
+        if downgraded:
+            self.stats["budget_downgrades"] += 1
+
         self.stats[tier] += 1
-        return RoutingDecision(tier, score, signals)
+        return RoutingDecision(tier, score, signals, forced=forced, budget_downgraded=downgraded)
 
     def status(self) -> dict:
-        return {"threshold": self.threshold, "requests_by_tier": dict(self.stats)}
+        return {"base_threshold": self.threshold, "requests_by_tier": dict(self.stats)}

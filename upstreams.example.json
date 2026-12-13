@@ -8,15 +8,66 @@
     "enabled": true,
     "embedding_model": "BAAI/bge-small-en-v1.5",
     "similarity_threshold": 0.9,
-    "ttl_seconds": 3600,
     "max_entries": 1000,
-    "max_context_messages": 6
+    "max_context_messages": 6,
+    "ttl_by_freshness": {
+      "realtime": 0,
+      "daily": 3600,
+      "periodic": 86400,
+      "stable": 604800
+    },
+    "refusal_max_chars": 400
   },
   "routing": {
     "enabled": true,
     "threshold": 0.4,
     "low_tier": "cheap",
     "high_tier": "strong"
+  },
+  "budget": {
+    "enabled": true,
+    "daily_limit_usd": 1.0,
+    "total_limit_usd": 5.0,
+    "state_file": "budget_state.json",
+    "watermarks": [
+      {
+        "name": "caution",
+        "at": 0.5,
+        "threshold": 0.6
+      },
+      {
+        "name": "conserve",
+        "at": 0.8,
+        "threshold": 0.85
+      },
+      {
+        "name": "free_only",
+        "at": 0.95,
+        "block_tiers": [
+          "strong"
+        ]
+      }
+    ]
+  },
+  "feedback": {
+    "enabled": true,
+    "negative_similarity": 0.88,
+    "resubmit_window_seconds": 60,
+    "followup_window_seconds": 600,
+    "signature_ttl_hours": 168
+  },
+  "tuning": {
+    "enabled": true,
+    "state_file": "tuner_state.json",
+    "cooldown_seconds": 600,
+    "cache_min_samples": 30,
+    "similarity_min": 0.85,
+    "similarity_max": 0.97,
+    "similarity_step": 0.01,
+    "routing_min_samples": 50,
+    "routing_min": 0.25,
+    "routing_max": 0.75,
+    "routing_step": 0.02
   },
   "upstreams": [
     {

@@ -24,6 +24,7 @@ class CacheEntry:
     model: str
     finish_reason: str
     created_at: float
+    expires_at: float
     hits: int = 0
 
 
@@ -33,6 +34,8 @@ class CacheHit:
     model: str
     finish_reason: str
     similarity: float
+    partition: str = ""
+    entry_id: str = ""
 
 
 def load_sentence_transformer(model_name: str) -> Callable[[str], np.ndarray]:
@@ -65,7 +68,7 @@ class SemanticCache:
         self.max_context_messages = max_context_messages
         # partition key -> OrderedDict[entry_id, CacheEntry], oldest first
         self._store: dict[str, OrderedDict[str, CacheEntry]] = {}
-        self.stats = {"hits": 0, "misses": 0, "stores": 0}
+        self.stats = {"hits": 0, "misses": 0, "stores": 0, "invalidated": 0}
 
     # ---- deciding what to cache -------------------------------------------
 
@@ -102,16 +105,14 @@ class SemanticCache:
 
     # ---- lookup and store -------------------------------------------------
 
-    def lookup(self, partition: str, vector: np.ndarray) -> Optional[CacheHit]:
+    def _find(self, partition: str, vector: np.ndarray) -> tuple[Optional[CacheHit], float]:
+        """Best match in one partition, without touching the stats."""
         bucket = self._store.get(partition)
         if not bucket:
-            self.stats["misses"] += 1
-            return None
-
+            return None, 0.0
         self._evict_expired(bucket)
         if not bucket:
-            self.stats["misses"] += 1
-            return None
+            return None, 0.0
 
         ids = list(bucket.keys())
         matrix = np.stack([bucket[i].vector for i in ids])
@@ -119,27 +120,56 @@ class SemanticCache:
         scores = matrix @ vector
         best = int(np.argmax(scores))
         best_score = float(scores[best])
-
         if best_score < self.similarity_threshold:
-            self.stats["misses"] += 1
-            logger.info("cache miss (best similarity %.3f)", best_score)
-            return None
+            return None, best_score
 
-        entry = bucket[ids[best]]
+        entry_id = ids[best]
+        entry = bucket[entry_id]
         entry.hits += 1
-        self.stats["hits"] += 1
-        logger.info("cache hit (similarity %.3f)", best_score)
-        return CacheHit(entry.content, entry.model, entry.finish_reason, best_score)
+        return CacheHit(entry.content, entry.model, entry.finish_reason, best_score, partition, entry_id), best_score
 
-    def store(self, partition: str, vector: np.ndarray, content: str, model: str, finish_reason: str) -> None:
+    def lookup(self, partitions: list[str], vector: np.ndarray) -> Optional[CacheHit]:
+        """Try the partitions in order and return the first hit."""
+        best_score = 0.0
+        for partition in partitions:
+            hit, score = self._find(partition, vector)
+            if hit:
+                self.stats["hits"] += 1
+                logger.info("cache hit (similarity %.3f)", hit.similarity)
+                return hit
+            best_score = max(best_score, score)
+        self.stats["misses"] += 1
+        logger.info("cache miss (best similarity %.3f)", best_score)
+        return None
+
+    def store(self, partition: str, vector: np.ndarray, content: str, model: str, finish_reason: str,
+              ttl_seconds: Optional[float] = None) -> Optional[str]:
+        """Store an answer and return its entry id (None if not stored).
+        `ttl_seconds` overrides the default TTL; 0 means do not store."""
+        ttl = self.ttl_seconds if ttl_seconds is None else ttl_seconds
+        if ttl <= 0:
+            return None
         # Empty or truncated answers are not worth reusing.
         if not content or not content.strip() or finish_reason == "length":
-            return
+            return None
         bucket = self._store.setdefault(partition, OrderedDict())
-        bucket[uuid.uuid4().hex] = CacheEntry(vector, content, model, finish_reason, time.time())
+        entry_id = uuid.uuid4().hex
+        now = time.time()
+        bucket[entry_id] = CacheEntry(vector, content, model, finish_reason, now, now + ttl)
         self.stats["stores"] += 1
         while self.size() > self.max_entries:
             self._evict_oldest()
+        return entry_id
+
+    def invalidate(self, partition: str, entry_id: str) -> bool:
+        """Remove one entry, e.g. after a user rejected the answer."""
+        bucket = self._store.get(partition)
+        if bucket and entry_id in bucket:
+            del bucket[entry_id]
+            self.stats["invalidated"] = self.stats.get("invalidated", 0) + 1
+            logger.info("cache entry %s invalidated", entry_id[:8])
+            return True
+        return False
 
     # ---- housekeeping -----------------------------------------------------
 
@@ -147,8 +177,8 @@ class SemanticCache:
         return sum(len(b) for b in self._store.values())
 
     def _evict_expired(self, bucket: OrderedDict) -> None:
-        cutoff = time.time() - self.ttl_seconds
-        for key in [k for k, e in bucket.items() if e.created_at < cutoff]:
+        now = time.time()
+        for key in [k for k, e in bucket.items() if e.expires_at <= now]:
             del bucket[key]
 
     def _evict_oldest(self) -> None:
