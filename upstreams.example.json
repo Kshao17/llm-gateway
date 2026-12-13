@@ -1,0 +1,45 @@
+{
+  "defaults": {
+    "timeout": 60,
+    "failure_threshold": 3,
+    "cooldown_seconds": 30
+  },
+  "cache": {
+    "enabled": true,
+    "embedding_model": "BAAI/bge-small-en-v1.5",
+    "similarity_threshold": 0.9,
+    "ttl_seconds": 3600,
+    "max_entries": 1000,
+    "max_context_messages": 6
+  },
+  "routing": {
+    "enabled": true,
+    "threshold": 0.4,
+    "low_tier": "cheap",
+    "high_tier": "strong"
+  },
+  "upstreams": [
+    {
+      "name": "openrouter",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_env": "OPENROUTER_API_KEY",
+      "tier": "cheap"
+    },
+    {
+      "name": "deepseek",
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key_env": "DEEPSEEK_API_KEY",
+      "model": "deepseek-chat",
+      "timeout": 30,
+      "tier": "cheap"
+    },
+    {
+      "name": "openai",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "model": "gpt-4o-mini",
+      "enabled": false,
+      "tier": "strong"
+    }
+  ]
+}
